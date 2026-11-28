@@ -1,0 +1,78 @@
+name: Sync Latest Code from Lovable
+
+# Prepares a review branch and pull request. Merging and deployment remain separate actions.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate the sync without pushing a branch or opening a pull request
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-from-lovable
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout Movie-Site
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: target
+
+      - name: Checkout latest Lovable app
+        uses: actions/checkout@v4
+        with:
+          repository: Fresh-Teacher/cinematic-discovery-journey
+          path: source
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Copy app and verify protected publishing files
+        run: python3 target/scripts/sync_from_lovable.py source target
+
+      - name: Summarize validation without changing the repository
+        if: ${{ inputs.dry_run }}
+        working-directory: target
+        run: |
+          echo 'The app synced successfully in this temporary workspace. No branch, pull request, or deployment was created.' >> "$GITHUB_STEP_SUMMARY"
+          echo '' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          git diff --stat >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push review branch and open pull request
+        if: ${{ !inputs.dry_run }}
+        working-directory: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [ -z "$(git status --porcelain)" ]; then
+            echo 'Movie-Site is already up to date.'
+            exit 0
+          fi
+          BRANCH="update/lovable-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git switch -c "$BRANCH"
+          git add -A
+          git commit -m 'Update Movie-Site from Lovable'
+          git push origin "$BRANCH"
+          gh pr create --repo "$TARGET_REPO" --base "$BASE_BRANCH" --head "$BRANCH" \
+            --title 'Update Movie-Site from Lovable' \
+            --body 'Imports the current Lovable app while preserving existing GitHub Actions workflows, CNAME, and this sync script. Review the changes before merging. Deployment remains a separate action.'
